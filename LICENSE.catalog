@@ -1,0 +1,9 @@
+data/catalog.bin is generated from fheroes2 source:
+
+  https://github.com/ihhub/fheroes2
+  src/fheroes2/maps/map_object_info.cpp
+
+That source is licensed under the GNU General Public License version 2.
+
+A copy of the catalog, and any binary that embeds it (the CLI and the
+WebAssembly module), is therefore GPL-2.0.

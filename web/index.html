@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mp2fh2m — HoMM2 map converter</title>
+  <style>
+    :root {
+      --bg: #1a140c;
+      --panel: #2a2116;
+      --ink: #f3e6c8;
+      --muted: #c4b089;
+      --gold: #d4a017;
+      --warn: #e8b86d;
+      --err: #e07a5f;
+      --ok: #8fbc8f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Georgia, "Times New Roman", serif;
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+    }
+    main {
+      max-width: 42rem;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem 4rem;
+    }
+    h1 { font-size: 1.75rem; font-weight: 700; margin: 0 0 0.35rem; color: var(--gold); }
+    .lead { color: var(--muted); margin: 0 0 1.5rem; }
+    #drop {
+      border: 2px dashed var(--gold);
+      border-radius: 8px;
+      padding: 2rem 1rem;
+      text-align: center;
+      background: var(--panel);
+      cursor: pointer;
+    }
+    #drop.over { background: #3a2e1d; }
+    #drop p { margin: 0; }
+    input[type=file] { display: none; }
+    button {
+      font: inherit;
+      background: var(--gold);
+      color: #1a140c;
+      border: 0;
+      padding: 0.45rem 1rem;
+      border-radius: 4px;
+      cursor: pointer;
+      font-weight: 700;
+    }
+    button.ghost {
+      background: transparent;
+      color: var(--gold);
+      border: 1px solid var(--gold);
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .meta { margin-top: 1.25rem; color: var(--muted); }
+    .error { margin-top: 1rem; color: var(--err); }
+    a.download { color: var(--gold); }
+    footer { margin-top: 3rem; font-size: 0.9rem; color: var(--muted); }
+    #queue-wrap { margin-top: 1.5rem; display: none; }
+    #queue-wrap.visible { display: block; }
+    .queue-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 0.6rem;
+    }
+    .queue-head h2 {
+      margin: 0;
+      font-size: 1.1rem;
+      color: var(--gold);
+    }
+    .queue-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+    #queue {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border: 1px solid #4a3c28;
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--panel);
+    }
+    #queue li {
+      padding: 0.7rem 0.9rem;
+      border-top: 1px solid #4a3c28;
+    }
+    #queue li:first-child { border-top: 0; }
+    .job-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      align-items: baseline;
+    }
+    .job-name { word-break: break-all; }
+    .job-status { white-space: nowrap; color: var(--muted); font-size: 0.95rem; }
+    .job-status.queued { color: var(--muted); }
+    .job-status.converting { color: var(--gold); }
+    .job-status.done { color: var(--ok); }
+    .job-status.error { color: var(--err); }
+    .job-detail {
+      margin: 0.35rem 0 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .job-detail.warn { color: var(--warn); }
+    .job-detail.error { color: var(--err); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>mp2fh2m</h1>
+    <p class="lead">Convert Heroes of Might and Magic II <code>.mp2</code> / <code>.mx2</code> maps to fheroes2 <code>.fh2m</code> in this tab. The files never leave your computer.</p>
+    <div id="drop">
+      <p>Drop maps here, or <button type="button" id="pick">choose files</button></p>
+      <input id="file" type="file" accept=".mp2,.mx2,.MP2,.MX2" multiple>
+    </div>
+    <p class="meta" id="status">Loading converter…</p>
+    <p class="error" id="error"></p>
+    <div id="queue-wrap">
+      <div class="queue-head">
+        <h2>Queue</h2>
+        <div class="queue-actions">
+          <button type="button" class="ghost" id="download-all" disabled>Download all</button>
+          <button type="button" class="ghost" id="clear-done" disabled>Clear finished</button>
+        </div>
+      </div>
+      <ul id="queue"></ul>
+    </div>
+    <footer>
+      Conversion runs in this tab. Objects, towns, heroes, and map settings are included.
+      One WebAssembly file runs on every CPU; you do not install a native tool.
+    </footer>
+  </main>
+  <script type="module">
+    import init, { convert_map } from './pkg/mp2fh2m.js';
+
+    const status = document.getElementById('status');
+    const errorEl = document.getElementById('error');
+    const drop = document.getElementById('drop');
+    const fileInput = document.getElementById('file');
+    const queueEl = document.getElementById('queue');
+    const queueWrap = document.getElementById('queue-wrap');
+    const downloadAllBtn = document.getElementById('download-all');
+    const clearDoneBtn = document.getElementById('clear-done');
+
+    const jobs = [];
+    let nextId = 1;
+    let ready = false;
+    let running = false;
+
+    init().then(() => {
+      ready = true;
+      updateStatus();
+    }).catch((e) => {
+      status.textContent = '';
+      errorEl.textContent = 'Failed to load WebAssembly: ' + e;
+    });
+
+    document.getElementById('pick').addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', () => {
+      enqueueFiles(fileInput.files);
+      fileInput.value = '';
+    });
+    drop.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      fileInput.click();
+    });
+    drop.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      drop.classList.add('over');
+    });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      drop.classList.remove('over');
+      enqueueFiles(e.dataTransfer.files);
+    });
+    downloadAllBtn.addEventListener('click', downloadAll);
+    clearDoneBtn.addEventListener('click', () => {
+      for (const job of jobs) {
+        if (job.url && (job.status === 'done' || job.status === 'error')) {
+          URL.revokeObjectURL(job.url);
+        }
+      }
+      const kept = jobs.filter((job) => job.status === 'queued' || job.status === 'converting');
+      jobs.length = 0;
+      jobs.push(...kept);
+      renderQueue();
+      updateStatus();
+    });
+
+    function enqueueFiles(fileList) {
+      errorEl.textContent = '';
+      const added = [];
+      for (const file of fileList) {
+        const job = {
+          id: nextId++,
+          file,
+          status: isMapFile(file.name) ? 'queued' : 'error',
+          error: isMapFile(file.name) ? '' : 'Not an MP2 or MX2 map.',
+          warnings: [],
+          url: '',
+          downloadName: '',
+          summary: '',
+        };
+        jobs.push(job);
+        added.push(job);
+      }
+      if (added.length === 0) return;
+      renderQueue();
+      updateStatus();
+      pump();
+    }
+
+    function isMapFile(name) {
+      return /\.(mp2|mx2)$/i.test(name);
+    }
+
+    function updateStatus() {
+      if (!ready) {
+        status.textContent = 'Loading converter…';
+        return;
+      }
+      const queued = jobs.filter((j) => j.status === 'queued').length;
+      const converting = jobs.filter((j) => j.status === 'converting').length;
+      const done = jobs.filter((j) => j.status === 'done').length;
+      const failed = jobs.filter((j) => j.status === 'error').length;
+      if (jobs.length === 0) {
+        status.textContent = 'Ready. Drop one or more MP2 or MX2 maps.';
+      } else if (converting || queued) {
+        status.textContent = `Converting… ${done} done, ${queued + converting} remaining`
+          + (failed ? `, ${failed} failed` : '');
+      } else {
+        status.textContent = `${done} converted` + (failed ? `, ${failed} failed` : '') + '.';
+      }
+      downloadAllBtn.disabled = done === 0;
+      clearDoneBtn.disabled = done + failed === 0;
+    }
+
+    function renderQueue() {
+      queueWrap.classList.toggle('visible', jobs.length > 0);
+      queueEl.innerHTML = '';
+      for (const job of jobs) {
+        const li = document.createElement('li');
+        const row = document.createElement('div');
+        row.className = 'job-row';
+        const name = document.createElement('span');
+        name.className = 'job-name';
+        name.textContent = job.file.name;
+        const st = document.createElement('span');
+        st.className = 'job-status ' + job.status;
+        if (job.status === 'done') {
+          const a = document.createElement('a');
+          a.href = job.url;
+          a.download = job.downloadName;
+          a.className = 'download';
+          a.textContent = 'Download ' + job.downloadName;
+          st.appendChild(a);
+        } else if (job.status === 'queued') {
+          st.textContent = 'Waiting';
+        } else if (job.status === 'converting') {
+          st.textContent = 'Converting';
+        } else {
+          st.textContent = 'Failed';
+        }
+        row.append(name, st);
+        li.appendChild(row);
+        if (job.summary) {
+          const p = document.createElement('p');
+          p.className = 'job-detail';
+          p.textContent = job.summary;
+          li.appendChild(p);
+        }
+        for (const warning of job.warnings) {
+          const p = document.createElement('p');
+          p.className = 'job-detail warn';
+          p.textContent = warning;
+          li.appendChild(p);
+        }
+        if (job.error) {
+          const p = document.createElement('p');
+          p.className = 'job-detail error';
+          p.textContent = job.error;
+          li.appendChild(p);
+        }
+        queueEl.appendChild(li);
+      }
+    }
+
+    async function pump() {
+      if (running) return;
+      running = true;
+      while (ready) {
+        const job = jobs.find((j) => j.status === 'queued');
+        if (!job) break;
+        job.status = 'converting';
+        renderQueue();
+        updateStatus();
+        await convertJob(job);
+        renderQueue();
+        updateStatus();
+        await yieldToUi();
+      }
+      running = false;
+    }
+
+    function yieldToUi() {
+      return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    }
+
+    async function convertJob(job) {
+      try {
+        const buf = new Uint8Array(await job.file.arrayBuffer());
+        const out = convert_map(buf);
+        const bytes = out.bytes;
+        const blob = new Blob([bytes], { type: 'application/octet-stream' });
+        if (job.url) URL.revokeObjectURL(job.url);
+        job.url = URL.createObjectURL(blob);
+        job.downloadName = job.file.name.replace(/\.(mp2|mx2)$/i, '') + '.fh2m';
+        job.warnings = Array.from(out.warnings);
+        job.summary = out.name + ' · ' + out.width + '×' + out.width + ' · ' + bytes.length + ' bytes';
+        job.status = 'done';
+      } catch (e) {
+        job.status = 'error';
+        job.error = String(e);
+      }
+    }
+
+    function downloadAll() {
+      const done = jobs.filter((j) => j.status === 'done' && j.url);
+      done.forEach((job, i) => {
+        setTimeout(() => triggerDownload(job), i * 150);
+      });
+    }
+
+    function triggerDownload(job) {
+      const a = document.createElement('a');
+      a.href = job.url;
+      a.download = job.downloadName;
+      a.click();
+    }
+  </script>
+</body>
+</html>

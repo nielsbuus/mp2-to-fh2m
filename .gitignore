@@ -1,0 +1,5 @@
+/target
+web/pkg
+*.fh2m
+.DS_Store
+*.swp
